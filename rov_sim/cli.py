@@ -11,6 +11,12 @@ from pathlib import Path
 from rov_sim.config import BACKENDS, ROOT, find_oceansim_extension, load_config, resolve_path, validate_config
 
 
+# Recording, experiment, benchmark, diagnostic and one-shot options that --live rejects (D-8).
+LIVE_REJECTED = ("--record-mcap", "--record", "--preview-mp4", "--experiment", "--benchmark",
+                 "--stereo-diagnostics", "--photometric-diagnostics", "--profile-python",
+                 "--profile-tracy", "--profile-warp-gpu", "--startup-only", "--validate-only")
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/tank.yaml")
@@ -43,11 +49,19 @@ def parse_args(argv=None):
                         help="Write one rosbag2 MCAP bag per pass (camera-sensor only; needs ROV_SIM_PIXI_ENV)")
     parser.add_argument("--mcap-storage", choices=("none", "zstd"),
                         help="MCAP storage preset for --record-mcap: none (default) or zstd (rosbag2 zstd_fast)")
+    parser.add_argument("--live", action="store_true",
+                        help="Publish processed stereo over ROS 2 and accept /cmd_vel; requires --frames 0")
     parser.add_argument("--_benchmark-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--_benchmark-run-dir", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.frames is not None and args.frames < 0:
         parser.error("--frames must be nonnegative")
+    if args.live:
+        if args.frames != 0:
+            parser.error("--live requires --frames 0")
+        for flag in LIVE_REJECTED:
+            if getattr(args, flag.lstrip("-").replace("-", "_")):
+                parser.error(f"--live cannot be combined with {flag}")
     if args.frames == 0 and (args.experiment or args.headless or args.mode == "headless" or args.benchmark):
         parser.error("--frames 0 is only valid for interactive preview without an experiment")
     if args.benchmark and args.startup_only:

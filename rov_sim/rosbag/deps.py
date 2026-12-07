@@ -1,6 +1,6 @@
 """Load rosbag2_py and rclpy from NVIDIA's Pixi ROS 2 workspace inside Kit's process.
 
-Imported only with --record-mcap, after SimulationApp has started. It changes this
+Imported only with --record-mcap or --live, after SimulationApp has started. It changes this
 process only: ``<env>\\Library\\bin`` is appended to PATH (never first),
 ``<env>\\Library`` is prepended to AMENT_PREFIX_PATH, and ``<env>\\Lib\\site-packages``
 is appended to the end of sys.path so Kit's NumPy keeps priority. It writes nothing.
@@ -31,6 +31,8 @@ MESSAGE_TYPES = {
     "geometry_msgs/msg/TransformStamped": ("geometry_msgs.msg", "TransformStamped"),
     "tf2_msgs/msg/TFMessage": ("tf2_msgs.msg", "TFMessage"),
     "builtin_interfaces/msg/Time": ("builtin_interfaces.msg", "Time"),
+    "rosgraph_msgs/msg/Clock": ("rosgraph_msgs.msg", "Clock"),
+    "geometry_msgs/msg/Twist": ("geometry_msgs.msg", "Twist"),
 }
 
 
@@ -58,7 +60,7 @@ def _under(path, root):
 
 
 def _fail(what, expected, found):
-    raise RuntimeError(f"MCAP recording bootstrap: {what}. Expected {expected}; found {found}. {FIX}")
+    raise RuntimeError(f"ROS 2 bootstrap: {what}. Expected {expected}; found {found}. {FIX}")
 
 
 def process_image():
