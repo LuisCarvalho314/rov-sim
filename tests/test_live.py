@@ -170,6 +170,14 @@ class RosContractTest(unittest.TestCase):
                   for topic, m in node.published}
         self.assertEqual(stamps, {(12, 345678901)})
 
+    def test_cmd_vel_callback_times_commands_with_kits_monotonic_clock(self):
+        # Twist carries no stamp: expiry must not depend on the sender's (WSL) clocks.
+        state, rclpy = started()
+        [(_, _, callback, _)] = rclpy.nodes[0].subscriptions
+        with mock.patch.object(live.time, "monotonic", return_value=1234.5):
+            callback(twist(x=0.4))
+        self.assertEqual((state.command[0], state.received_s), (0.4, 1234.5))
+
     def test_spin_runs_once_without_waiting(self):
         state, rclpy = started()
         live.spin(state)
