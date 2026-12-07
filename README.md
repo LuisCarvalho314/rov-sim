@@ -34,7 +34,7 @@ Do not replace this checkout with a separately installed OceanSim copy.
   packages for simulation; do not install these tools over its runtime packages.
 - Optional MP4 previews need FFmpeg with `libx264` on PATH, or a configured
   `output.preview.ffmpeg_executable`.
-- Optional rosbag2 MCAP recording (`--record-mcap`) needs NVIDIA's native Windows
+- Optional rosbag2 MCAP recording (`--record-mcap`) and live ROS 2 operation (`--live`) need NVIDIA's native Windows
   ROS 2 Jazzy workspace [`isaac-sim/IsaacSim-ros_workspaces`](https://github.com/isaac-sim/IsaacSim-ros_workspaces)
   at tag `IsaacSim-6.1.0` (commit `a9e8471`), installed outside this repository with
   `pixi install --locked` in `jazzy_ws` (no `pixi run build`). Point `ROV_SIM_PIXI_ENV`
@@ -82,7 +82,7 @@ No extension copying or modification of the Isaac Sim installation is required.
 # The same passes as rosbag2 MCAP bags for rov_ws (camera-sensor only).
 $env:ROV_SIM_PIXI_ENV = 'C:/IsaacSim-ros_workspaces/jazzy_ws/.pixi/envs/default'
 ./scripts/launch.ps1 -RunArguments @('--config','configs/tank_photometric.yaml','--camera-backend','camera-sensor','--headless','--experiment','change_detection','--frames','30','--record-mcap')
-# Live ROS 2 operation with rov_ws over Zenoh (router in WSL; see rov_ws live-ros-operation.md).
+# Live ROS 2 operation with rov_ws over Zenoh (router in WSL; see docs/designs/live-ros-operation.md).
 Remove-Item Env:ROS_DISTRO -ErrorAction SilentlyContinue   # so Isaac selects rmw_zenoh_cpp
 $env:ROS_DOMAIN_ID = '42'
 $env:ZENOH_CONFIG_OVERRIDE = 'mode="client";connect/endpoints=["tcp/[::1]:7447"]'
@@ -103,7 +103,9 @@ than 0.5 s stops it). It needs `ROV_SIM_PIXI_ENV`, `ROS_DOMAIN_ID` and
 `RMW_IMPLEMENTATION=rmw_zenoh_cpp`, requires `--frames 0`, and is rejected with the
 recording, experiment, benchmark, diagnostic, `--startup-only` and `--validate-only`
 options; record with `ros2 bag record` on the ROS side instead. A status line once a
-second reports pairs/s, step interval, readiness retries and command state.
+second reports pairs/s, step interval, readiness retries and command state. The ROS side,
+operating procedure, decisions and known limitations are in
+[docs/designs/live-ros-operation.md](docs/designs/live-ros-operation.md).
 
 `legacy` remains the default and fallback. `--camera-backend tiled` selects the
 experimental two-view TiledCameraSensor, including the required pose flush.
