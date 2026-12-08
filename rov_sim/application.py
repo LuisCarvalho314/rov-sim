@@ -15,6 +15,7 @@ import omni.replicator.core as rep
 import omni.timeline
 import omni.usd
 
+from rov_sim import live
 from rov_sim.config import ROOT, resolve_path
 from rov_sim.environments.underwater import UnderwaterEnvironment, configure_rtx
 from rov_sim.experiments.change_detection import object_position, prepare_pass, trajectory_pose
@@ -87,6 +88,7 @@ def run(app, cfg, args, extension, headless):
     diagnostic_mode = getattr(args, "benchmark_mode", "full") if benchmark_mode else "full"
     tracy = bool(getattr(args, "profile_tracy", False))
     record_mcap = bool(getattr(args, "record_mcap", False))
+    live_mode = bool(getattr(args, "live", False))
     if benchmark_mode:
         from rov_sim.benchmark import Benchmark
     seed = cfg["simulation"]["seed"]
@@ -106,6 +108,7 @@ def run(app, cfg, args, extension, headless):
     print(f"[Output] {directory}")
     water = stereo = recorder = benchmark = diagnostics = photometry = None
     writer = rosbag = None
+    ros = live_state = None
     mcap_check_failed = []
     drain_ms = 0.0
     warp_gpu_timing = None
@@ -117,6 +120,12 @@ def run(app, cfg, args, extension, headless):
         if record_mcap:
             # Before the scene is built, so a broken Pixi install fails fast and is recorded.
             rosbag = _start_mcap(cfg, args, directory, status)
+        if live_mode:
+            # Before the scene is built, so a broken Pixi install fails fast and is recorded.
+            from rov_sim.rosbag import deps
+            ros = deps.load()
+            status["ros"] = ros.report
+            write_json(directory / "status.json", status)
         context = omni.usd.get_context()
         # SimulationApp normally creates an empty stage. Reuse it rather than
         # opening another stage and invalidating extension/sensor state.
@@ -251,7 +260,7 @@ def run(app, cfg, args, extension, headless):
                 render_step()
                 if benchmark_mode:
                     stereo.render_pair()
-            if not benchmark_mode or cfg["output"]["record_images"]:
+            if (not benchmark_mode or cfg["output"]["record_images"]) and not live_mode:
                 recorder = PoseRecorder(directory / pass_name, images=cfg["output"]["record_images"])
             if record_mcap:
                 writer = rosbag["PassBagWriter"](directory, pass_name, rosbag["deps"], calibration, rosbag["fps"],
@@ -268,13 +277,21 @@ def run(app, cfg, args, extension, headless):
                 wp.timing_begin(cuda_filter=wp.TIMING_KERNEL | wp.TIMING_KERNEL_BUILTIN |
                                 wp.TIMING_MEMCPY | wp.TIMING_MEMSET, synchronize=False)
                 collecting_gpu = True
+            if live_mode:
+                # Immediately before the loop, so the first step integrates one step's time, not setup.
+                live_state = live.start(ros, calibration, cfg["robot"], time.monotonic())
             while frames == 0 or index < frames:
                 if not app.is_running():
                     if frames == 0:
                         break
                     raise InterruptedError("Application closed during a bounded capture")
                 start_ns = time.perf_counter_ns() if benchmark_mode else None
-                time_s = index / cfg["simulation"]["fps"]
+                if live_state is not None:
+                    live.spin(live_state)
+                    position, rotation, time_s = live.step(live_state, time.monotonic())
+                    set_pose(stage, position, rotation)
+                else:
+                    time_s = index / cfg["simulation"]["fps"]
                 timeline.set_current_time(time_s)
                 if experiment:
                     set_pose(stage, *trajectory_pose(cfg["experiment"]["trajectory"], index))
@@ -327,6 +344,9 @@ def run(app, cfg, args, extension, headless):
                 if writer is not None:
                     # Raw RTX RGBA host copy; the borrowed buffer is reused by the next render_step().
                     writer.write_frame(index, {side: stereo.inputs[side][0].numpy() for side in CAMERA_PATHS}, poses)
+                if live_state is not None:
+                    live.publish(live_state, pair, time_s)
+                    live.report(live_state, time.monotonic(), retries)
                 iteration_end_ns = time.perf_counter_ns() if benchmark_mode else None
                 if benchmark_mode:
                     row = {"frame": index, "pass": pass_name, "simulation_time_s": time_s,
@@ -442,6 +462,8 @@ def run(app, cfg, args, extension, headless):
     except BaseException as error:
         status["state"] = "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed"
         status["error"] = f"{type(error).__name__}: {error}"
+        # Before cleanup: Kit's shutdown can end the process before the traceback reaches cli.py.
+        print(f"[Error] {status['error']}", flush=True)
         if status["preview"]["state"] == "encoding":
             status["preview"]["state"] = "failed"
             status["preview"]["error"] = status["error"]
@@ -451,6 +473,8 @@ def run(app, cfg, args, extension, headless):
         raise
     finally:
         # Run all cleanup while Kit's renderer and extension manager still live.
+        if live_state is not None:
+            live.stop(live_state)
         if recorder is not None:
             recorder.close()
         try:

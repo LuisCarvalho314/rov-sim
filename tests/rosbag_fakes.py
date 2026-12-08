@@ -67,9 +67,20 @@ class TFMessage:
         self.transforms = list(transforms or [])
 
 
+class Clock:
+    def __init__(self):
+        self.clock = Time()
+
+
+class Twist:
+    def __init__(self):
+        self.linear, self.angular = Vector3(), Vector3()
+
+
 MESSAGES = {"sensor_msgs/msg/Image": Image, "sensor_msgs/msg/CameraInfo": CameraInfo,
             "geometry_msgs/msg/PoseStamped": PoseStamped, "geometry_msgs/msg/TransformStamped": TransformStamped,
-            "tf2_msgs/msg/TFMessage": TFMessage, "builtin_interfaces/msg/Time": Time}
+            "tf2_msgs/msg/TFMessage": TFMessage, "builtin_interfaces/msg/Time": Time,
+            "rosgraph_msgs/msg/Clock": Clock, "geometry_msgs/msg/Twist": Twist}
 
 
 class Durability(enum.IntEnum):

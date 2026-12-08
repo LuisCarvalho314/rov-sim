@@ -163,9 +163,12 @@ Three constraints shape the design:
 ## Non-Goals
 
 *   **Depth.** It is the next milestone, together with planar 32FC1 and the 1 mm tank-wall check.
-*   **Underwater-processed images, a live preview, lidar, labels and `/clock`.**
+*   **Underwater-processed images, a live preview, lidar, labels and `/clock`.** This applies to
+    recording; live operation, which publishes processed images and `/clock`, is covered by
+    [live-ros-operation.md](live-ros-operation.md).
 *   **Backends other than `camera-sensor`.** The flag is rejected with any other backend.
-*   **Isaac's ROS 2 bridge, DDS or Zenoh transport, and `ros2 bag record`.** Measured and rejected.
+*   **Isaac's ROS 2 bridge, DDS or Zenoh transport, and `ros2 bag record`.** Measured and rejected
+    for recording; [live-ros-operation.md](live-ros-operation.md) covers live transport over Zenoh.
 *   **Running Kit inside the full Pixi activation (`pixi run`).** Measured: Pixi's NumPy shadowed
     Kit's, and Isaac's torch failed with `WinError 1114`. Only the minimal overlay is used.
 *   **Physics or dynamics for the ROV.** The kinematic, scripted trajectory stays.

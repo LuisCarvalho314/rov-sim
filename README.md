@@ -34,7 +34,7 @@ Do not replace this checkout with a separately installed OceanSim copy.
   packages for simulation; do not install these tools over its runtime packages.
 - Optional MP4 previews need FFmpeg with `libx264` on PATH, or a configured
   `output.preview.ffmpeg_executable`.
-- Optional rosbag2 MCAP recording (`--record-mcap`) needs NVIDIA's native Windows
+- Optional rosbag2 MCAP recording (`--record-mcap`) and live ROS 2 operation (`--live`) need NVIDIA's native Windows
   ROS 2 Jazzy workspace [`isaac-sim/IsaacSim-ros_workspaces`](https://github.com/isaac-sim/IsaacSim-ros_workspaces)
   at tag `IsaacSim-6.1.0` (commit `a9e8471`), installed outside this repository with
   `pixi install --locked` in `jazzy_ws` (no `pixi run build`). Point `ROV_SIM_PIXI_ENV`
@@ -82,6 +82,11 @@ No extension copying or modification of the Isaac Sim installation is required.
 # The same passes as rosbag2 MCAP bags for rov_ws (camera-sensor only).
 $env:ROV_SIM_PIXI_ENV = 'C:/IsaacSim-ros_workspaces/jazzy_ws/.pixi/envs/default'
 ./scripts/launch.ps1 -RunArguments @('--config','configs/tank_photometric.yaml','--camera-backend','camera-sensor','--headless','--experiment','change_detection','--frames','30','--record-mcap')
+# Live ROS 2 operation with rov_ws over Zenoh (router in WSL; see docs/designs/live-ros-operation.md).
+Remove-Item Env:ROS_DISTRO -ErrorAction SilentlyContinue   # so Isaac selects rmw_zenoh_cpp
+$env:ROS_DOMAIN_ID = '42'
+$env:ZENOH_CONFIG_OVERRIDE = 'mode="client";connect/endpoints=["tcp/[::1]:7447"]'
+./scripts/launch.ps1 -RunArguments @('--config','configs/tank_photometric.yaml','--camera-backend','camera-sensor','--frames','0','--live')
 ```
 
 `--record-mcap` writes one bag per pass with rosbag2's own `SequentialWriter`
@@ -90,6 +95,17 @@ inside Kit's process; `--mcap-storage zstd` selects rosbag2's `zstd_fast` preset
 bounded pass (`--frames` above 0, `--headless` or `--experiment`) and full readback,
 and is rejected with `--startup-only` and `--photometric-diagnostics`. It may be
 combined with `--record`, `--preview-mp4`, `--benchmark` and `--stereo-diagnostics`.
+
+`--live` publishes each processed stereo pair, both `CameraInfo`s, `/clock` and
+`/tf_static` (the same contract as the bags, stamped with simulation time) and moves
+the vehicle from `/cmd_vel` (body-frame surge, sway, heave and yaw; a command older
+than 0.5 s stops it). It needs `ROV_SIM_PIXI_ENV`, `ROS_DOMAIN_ID` and
+`RMW_IMPLEMENTATION=rmw_zenoh_cpp`, requires `--frames 0`, and is rejected with the
+recording, experiment, benchmark, diagnostic, `--startup-only` and `--validate-only`
+options; record with `ros2 bag record` on the ROS side instead. A status line once a
+second reports pairs/s, step interval, readiness retries and command state. The ROS side,
+operating procedure, decisions and known limitations are in
+[docs/designs/live-ros-operation.md](docs/designs/live-ros-operation.md).
 
 `legacy` remains the default and fallback. `--camera-backend tiled` selects the
 experimental two-view TiledCameraSensor, including the required pose flush.
@@ -274,7 +290,7 @@ profile generation and offline analysis/validation with `requirements-tools.txt`
 Use the selected Isaac bundled interpreter for simulation, camera-suite capture,
 renderer probes and the saved-scene verifiers (which load its USD libraries).
 No package installation is required, except the optional Pixi workspace for MCAP
-recording. With `--record-mcap`, `rov_sim/rosbag/deps.py` applies a minimal overlay
+recording and live operation. With `--record-mcap` or `--live`, `rov_sim/rosbag/deps.py` applies a minimal overlay
 inside Kit's process after `SimulationApp` starts: it appends the Pixi `Library\bin`
 to `PATH`, prepends `<env>\Library` to `AMENT_PREFIX_PATH` and appends the Pixi
 `site-packages` to the end of `sys.path`. `launch.ps1`, `python.bat` and the shell
@@ -306,8 +322,9 @@ describe the original layout.
 | `rov_sim/experiments/change_detection.py` | Crate displacement and repeatable trajectory |
 | `rov_sim/recording.py`, `rov_sim/preview.py` | Unique directories, metadata, poses, paired PNGs and post-capture MP4s |
 | `rov_sim/rosbag/contract.py` | MCAP message contract: topics, QoS, stamps, CameraInfo, poses (standard library only) |
-| `rov_sim/rosbag/deps.py` | `--record-mcap` only: in-process Pixi overlay and checks on the loaded ROS 2 packages |
-| `rov_sim/rosbag/writer.py` | One rosbag2 MCAP bag per pass, its `status.json` state and the staging rename |
+| `rov_sim/rosbag/deps.py` | `--record-mcap` and `--live` only: in-process Pixi overlay and checks on the loaded ROS 2 packages |
+| `rov_sim/rosbag/writer.py` | One rosbag2 MCAP bag per pass, its `status.json` state and the staging rename; message builders shared with `live.py` |
+| `rov_sim/live.py` | `--live` only: ROS 2 publishers, `/cmd_vel` kinematics and the once-a-second status line |
 | `rov_sim/rosbag/check.py` | Reopens a closed bag with rosbag2's reader and checks it against the contract |
 
 Add objects in `rov_sim/scenes/equipment.py` using `box`, `pipe` or USD references. Group meshes for each movable object under one Xform and change that parent between passes. Builders run once; do not add transform operations or recreate geometry in the render loop. Simple primitives/display colours preserve the original appearance; production inspection surfaces may need textures.
@@ -341,11 +358,11 @@ python -m compileall -q rov_sim tests
 | Plain viewport lacks underwater tint | Inspect OceanSim preview windows or recorded PNGs; attenuation is separate from the water material. |
 | No visible legacy caustics | Select `tank_legacy.yaml`; check graphics API/render mode, refractive MDL, `light:enableCaustics`, light placement and floor illumination. Compare caustics on/off runs. |
 | Background images differ | Match config, trajectory, seed, phase and warmup; evaluate residual photon/denoiser history separately. |
-| `MCAP recording bootstrap: ROV_SIM_PIXI_ENV is not set` | Install the pinned Pixi workspace and set `ROV_SIM_PIXI_ENV` to `<workspace>\jazzy_ws\.pixi\envs\default`. |
-| `MCAP recording bootstrap: the Pixi environment is incomplete` | The named DLL or `site-packages\rosbag2_py` is missing: rerun `pixi install --locked` at tag `IsaacSim-6.1.0`, at a short root (MAX_PATH). |
-| `MCAP recording bootstrap: NumPy changed` | A Pixi package shadowed Kit's NumPy. Do not put Pixi `site-packages` on `PYTHONPATH` or run Kit under `pixi run`. |
-| `MCAP recording bootstrap: rclpy is already loaded from outside the Pixi environment` | Isaac's ROS 2 bridge extension loaded its bundled `rclpy`; disable that extension for `--record-mcap` runs. |
-| `MCAP recording bootstrap: unexpected rosbag2_py version` or `failed to import` | The Pixi lock or Isaac Sim changed. Reinstall the pinned tag, then repeat the first-bag check in `docs/VALIDATION.md`. |
+| `ROS 2 bootstrap: ROV_SIM_PIXI_ENV is not set` | Install the pinned Pixi workspace and set `ROV_SIM_PIXI_ENV` to `<workspace>\jazzy_ws\.pixi\envs\default`. |
+| `ROS 2 bootstrap: the Pixi environment is incomplete` | The named DLL or `site-packages\rosbag2_py` is missing: rerun `pixi install --locked` at tag `IsaacSim-6.1.0`, at a short root (MAX_PATH). |
+| `ROS 2 bootstrap: NumPy changed` | A Pixi package shadowed Kit's NumPy. Do not put Pixi `site-packages` on `PYTHONPATH` or run Kit under `pixi run`. |
+| `ROS 2 bootstrap: rclpy is already loaded from outside the Pixi environment` | Isaac's ROS 2 bridge extension loaded its bundled `rclpy`; disable that extension for `--record-mcap` runs. |
+| `ROS 2 bootstrap: unexpected rosbag2_py version` or `failed to import` | The Pixi lock or Isaac Sim changed. Reinstall the pinned tag, then repeat the first-bag check in `docs/VALIDATION.md`. |
 | `MCAP bag check failed` | Read `status.json` `mcap.<pass>.problems`; the bag is kept under `mcap/.staging/<pass>/` for diagnosis. |
 
 Sources: [OceanSim UW_Camera](https://github.com/umfieldrobotics/OceanSim/blob/main/isaacsim/oceansim/sensors/UW_Camera.py), [WaterSurface](https://github.com/umfieldrobotics/OceanSim/blob/main/isaacsim/oceansim/watersurface/WaterSurface.py), [Isaac Sim 5.0 SimulationApp](https://docs.isaacsim.omniverse.nvidia.com/5.0.0/py/source/extensions/isaacsim.simulation_app/docs/index.html). Installed sources take precedence over newer upstream APIs.
