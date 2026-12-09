@@ -28,6 +28,15 @@ def usd_intrinsics(stage, path, resolution):
                      [0, 0, 1]], dtype=np.float32)
 
 
+def projection_for_oceansim(intrinsics, width, height):
+    """Projection matrix from which OceanSim's intrinsics_from_proj recovers fx, fy, cx, cy."""
+    fx, fy, cx, cy = intrinsics[0, 0], intrinsics[1, 1], intrinsics[0, 2], intrinsics[1, 2]
+    return wp.mat44f(2 * fx / width, 0, 1 - 2 * cx / width, 0,
+                     0, 2 * fy / height, 2 * cy / height - 1, 0,
+                     0, 0, 0, 0,
+                     0, 0, 0, 0)
+
+
 class _InputView:
     """Expose acquired arrays to the existing opt-in photometric diagnostics."""
     def __init__(self, owner, side, channel, annotator):
@@ -54,6 +63,11 @@ class RtxStereoCameras(StereoCameras):
         self.transport = None
         self._gpu_pending = False
         self.tiled = cfg["stereo"]["backend"] == "tiled"
+        # Optional OceanSim world-space caustics; the application allows them only
+        # with the camera-sensor backend.
+        self.caustics = cfg["underwater"].get("caustics")
+        self._annotator_names = ("rgba", "distance_to_camera") + (("normals",) if self.caustics else ())
+        self.normals, self._caustic_buffers, self._projections = {}, {}, {}
         (directory / "underwater_parameters.json").write_text(json.dumps(cfg["underwater"], indent=2))
         import omni.kit.app
         manager = omni.kit.app.get_app().get_extension_manager()
@@ -79,7 +93,7 @@ class RtxStereoCameras(StereoCameras):
                 for path in CAMERA_PATHS.values():
                     camera = RtxCamera(path, tick_rate=0, reset_xform_op_properties=False)
                     self.sensors.append(CameraSensor(camera, resolution=resolution,
-                                                      annotators=["rgba", "distance_to_camera"]))
+                                                      annotators=list(self._annotator_names)))
             for index, (side, path) in enumerate(CAMERA_PATHS.items()):
                 sensor = self.sensors[0 if self.tiled else index]
                 product = str(sensor.render_product.GetPath())
@@ -103,6 +117,11 @@ class RtxStereoCameras(StereoCameras):
                 self.cameras[side] = cam
                 self.outputs[side] = (wp.empty((height, width, 4), dtype=wp.uint8, device="cuda"),
                                       wp.empty((height, width), dtype=wp.float32, device="cuda"))
+                if self.caustics:
+                    # World points and caustic-lit RGBA; one shared texture below.
+                    self._caustic_buffers[side] = (wp.empty((height, width, 3), dtype=wp.float32, device="cuda"),
+                                                   wp.empty((height, width, 4), dtype=wp.uint8, device="cuda"))
+                    self._projections[side] = projection_for_oceansim(cam.get_intrinsics_matrix(), width, height)
                 if cfg["stereo"]["preview"] and not headless:
                     import omni.ui as ui
                     window = ui.Window(f"ROV RTX {side}", width=width, height=height)
@@ -110,6 +129,8 @@ class RtxStereoCameras(StereoCameras):
                     with window.frame:
                         ui.ImageWithProvider(provider)
                     self._preview[side] = (window, provider)
+            if self.caustics:
+                self._caustic_texture = wp.empty((height, width, 4), dtype=wp.uint8, device="cuda")
             for side, path in CAMERA_PATHS.items():
                 after = self._geometry(path)
                 if any(not np.allclose(a, b, atol=1e-6) for a, b in zip(before[side], after)):
@@ -143,16 +164,17 @@ class RtxStereoCameras(StereoCameras):
         if self._acquired:
             return True
         width, height = self.cfg["stereo"]["resolution"]
+        # Annotator name -> (channels, dtype) as returned by CameraSensor.get_data().
+        layout = {"rgba": (4, wp.uint8), "distance_to_camera": (1, wp.float32), "normals": (3, wp.float32)}
         arrays = []
         for sensor in self.sensors:
             channels = []
-            for name in ("rgba", "distance_to_camera"):
+            for name in self._annotator_names:
+                n_channels, dtype = layout[name]
                 if self.tiled:
                     key = name
                     if key not in self._batches:
-                        dtype = wp.uint8 if name == "rgba" else wp.float32
-                        self._batches[key] = wp.empty((2, height, width, 4 if name == "rgba" else 1),
-                                                      dtype=dtype, device="cuda")
+                        self._batches[key] = wp.empty((2, height, width, n_channels), dtype=dtype, device="cuda")
                     data, _ = sensor.get_data(name, out=self._batches[key])
                 else:
                     data, _ = sensor.get_data(name)
@@ -160,8 +182,8 @@ class RtxStereoCameras(StereoCameras):
                     return False
                 if not isinstance(data, wp.array) or not data.device.is_cuda:
                     raise RuntimeError(f"{name} did not return a CUDA Warp array")
-                expected = ((2,) if self.tiled else ()) + (height, width, 4 if name == "rgba" else 1)
-                if data.shape != expected or data.dtype != (wp.uint8 if name == "rgba" else wp.float32):
+                expected = ((2,) if self.tiled else ()) + (height, width, n_channels)
+                if data.shape != expected or data.dtype != dtype:
                     raise RuntimeError(f"Invalid {name} layout: {data.shape}, {data.dtype}")
                 channels.append(data)
             arrays.append(channels)
@@ -175,7 +197,9 @@ class RtxStereoCameras(StereoCameras):
             return False
         self._last_counts = counts
         for index, side in enumerate(CAMERA_PATHS):
-            rgba, depth = arrays[0 if self.tiled else index]
+            rgba, depth = arrays[0 if self.tiled else index][:2]
+            if self.caustics:
+                self.normals[side] = arrays[index][2]
             if self.tiled:
                 rgba, depth = rgba[index], depth[index]
             # A reshape view removes the channel axis; it never converts radial range to Z.
@@ -226,9 +250,39 @@ class RtxStereoCameras(StereoCameras):
                 "held_time_pose_flush_before_capture": self.tiled,
                 "transport": self.transport, "rgba": "uint8 RGBA, 0..255; no swizzle/normalization/flip",
                 "depth": "float32 radial metres; trailing channel removed with a CUDA view",
-                "processing": "Unmodified OceanSim UW_render and UW_depth_turbidity_attenuator",
+                "processing": "Unmodified OceanSim UW_render and UW_depth_turbidity_attenuator"
+                              + ("; OceanSim water_caustics, depth_to_world_pos and blend_caustics before UW_render" if self.caustics else ""),
                 "readback": "RGB for normal output; degraded depth only when requested by geometric diagnostics",
                 "synchronization": "Blocking shared Replicator render step; matching ReferenceTime; fresh RGB/depth node counts; Warp default CUDA stream; CPU numpy() waits; GPU-only stream fence before borrowed-buffer reuse; shutdown GPU drain"}
+
+    def _add_caustics(self, width, height):
+        """Add OceanSim's world-space caustics to each raw RGBA, before underwater processing.
+
+        Both cameras sample one texture at each pixel's world position, so the
+        pattern agrees between views. The texture is animated by the logical time the
+        application set on the timeline for this frame, the same clock as the waves.
+        """
+        import omni.timeline
+        from isaacsim.oceansim.utils.UWrenderer_utils import blend_caustics, depth_to_world_pos, water_caustics
+        c = self.caustics
+        time_s = omni.timeline.get_timeline_interface().get_current_time()
+        wp.launch(water_caustics, dim=(width, height),
+                  inputs=[self._caustic_texture, width, height, float(time_s), float(c["time_speed"])])
+        lit = {}
+        for side, path in CAMERA_PATHS.items():
+            rgba, depth = self.inputs[side]
+            points, out = self._caustic_buffers[side]
+            camera_to_world = wp.mat44f(*world_matrix(self.stage, path).astype(np.float32).ravel())
+            wp.launch(depth_to_world_pos, dim=(width, height),
+                      inputs=[depth, self._projections[side], camera_to_world, height, width], outputs=[points])
+            # Sun direction +Z (straight down from the surface), as in OceanSim's scenario.
+            wp.launch(blend_caustics, dim=(width, height),
+                      inputs=[rgba, points, self.normals[side], self._caustic_texture, wp.vec3f(0.0, 0.0, 1.0),
+                              float(c["blend_weight"]), float(c["uv_scale"][0]), float(c["uv_scale"][1]),
+                              float(c["depth_range_m"][0]), float(c["depth_range_m"][1]), width, height],
+                      outputs=[out])
+            lit[side] = out
+        return lit
 
     def render_pair(self, timings=None, *, diagnostic_mode=None, tracy=False):
         from isaacsim.oceansim.utils.UWrenderer_utils import UW_render, UW_depth_turbidity_attenuator
@@ -242,11 +296,12 @@ class RtxStereoCameras(StereoCameras):
             return None
         height, width = reversed(self.cfg["stereo"]["resolution"])
         with tracy_zone("ROV/OceanSimGPU", tracy):
+            lit = self._add_caustics(width, height) if self.caustics else {}
             for side, cam in self.cameras.items():
                 rgba, depth = self.inputs[side]
                 image, degraded = self.outputs[side]
                 wp.launch(UW_render, dim=(height, width),
-                          inputs=[rgba, depth, cam._backscatter_value, cam._atten_coeff,
+                          inputs=[lit.get(side, rgba), depth, cam._backscatter_value, cam._atten_coeff,
                                   cam._backscatter_coeff], outputs=[image], device=rgba.device)
                 wp.launch(UW_depth_turbidity_attenuator, dim=(height, width),
                           inputs=[rgba, depth, cam._max_range, cam._backscatter_value,

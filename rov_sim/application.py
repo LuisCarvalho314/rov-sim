@@ -165,6 +165,8 @@ def run(app, cfg, args, extension, headless):
         }
         write_json(directory / "render_validation.json", render_report)
         camera_backend = cfg["stereo"].get("backend", "legacy")
+        if cfg["underwater"].get("caustics") and camera_backend != "camera-sensor":
+            raise ValueError("underwater.caustics requires --camera-backend camera-sensor")
         if camera_backend == "legacy":
             stereo = StereoCameras(stage, cfg, directory, headless=headless)
         else:

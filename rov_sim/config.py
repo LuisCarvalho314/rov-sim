@@ -129,6 +129,14 @@ def validate_config(c):
                 raise ValueError(f"underwater.{key} cannot be negative")
         number(c["underwater"]["max_range_m"], "underwater.max_range_m")
         number(c["underwater"]["depth_noise_sigma"], "underwater.depth_noise_sigma", strict=False)
+        caustics = c["underwater"].get("caustics")
+        if caustics is not None:
+            number(caustics["blend_weight"], "underwater.caustics.blend_weight", strict=False)
+            number(caustics["time_speed"], "underwater.caustics.time_speed", strict=False)
+            vector(caustics["uv_scale"], "underwater.caustics.uv_scale", 2, True)
+            vector(caustics["depth_range_m"], "underwater.caustics.depth_range_m", 2)
+            if caustics["depth_range_m"][0] >= caustics["depth_range_m"][1]:
+                raise ValueError("underwater.caustics.depth_range_m must be increasing")
         number(c["simulation"]["fps"], "simulation.fps")
         for key in ("warmup_frames", "rt_subframes", "readiness_attempts", "headless_frames"):
             integer(c["simulation"][key], f"simulation.{key}")

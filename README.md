@@ -113,7 +113,10 @@ All backends retain the original scene, optical calibration and OceanSim Warp
 underwater equations. The selected photometric profile adds inspection lamps,
 fixed ACES/ISO 1600 exposure and DLAA. `configs/tank_photometric_baseline.yaml`
 retains the original lighting profile; `configs/tank_legacy.yaml` selects legacy RTX
-photon caustics. The new camera APIs use version-specific internals and can change.
+photon caustics. `configs/tank_clear_ocean.yaml` is the photometric profile with
+wavelength-dependent clear-ocean attenuation/backscatter and OceanSim's procedural
+caustics (camera-sensor backend only; see [Water and RTX caustics](#water-and-rtx-caustics));
+`configs/tank_photometric.yaml` remains its baseline. The new camera APIs use version-specific internals and can change.
 
 Each invocation creates a unique ignored directory under `outputs/`, containing
 resolved config, calibration, render settings, scene snapshots, status, paired PNGs
@@ -209,6 +212,8 @@ Legacy photon caustics use the installed `WaterSurface.set_caustics()` API and s
 `render_validation.json` records requested renderer, renderer setting readback, backend setting, RTX 2.0 mode flag, DLSS antialiasing, subframes, legacy photon settings and whether a processed stereo pair was acquired. A frame proves the capture path ran; it does not prove physical refraction, attenuation or caustics are visually correct. Inspect recorded PNGs and the Kit graphics API log. Photon caustics are supported only in the legacy profile. NVIDIA documents these controls for [RTX Real-Time Legacy](https://docs.omniverse.nvidia.com/materials-and-rendering/latest/rtx-renderer_rt_legacy.html#caustics).
 
 Legacy physical RTX caustics arise from light transport through refractive water. `UW_Camera` separately applies image-space, depth-based attenuation and backscatter. An ordinary viewport can show the physical surface/caustics without the underwater appearance of processed camera streams. Water is a visual surface; no fluid volume or buoyancy is simulated.
+
+RT2 has no photon caustics, so an optional `underwater.caustics` block adds OceanSim's **procedural, image-space caustics** to the camera-sensor backend instead. Before `UW_render`, each camera's raw RGBA goes through OceanSim's unmodified `depth_to_world_pos` (radial range plus the camera's USD pose) and `blend_caustics` (world XY projection, Lambert term for a light straight down). Both cameras sample one `water_caustics` texture per frame, animated by the frame's timeline time (the wave clock), so the pattern is the same on a surface in both views and over time. This also needs Replicator's `normals` annotator. `blend_weight`, `depth_range_m` (world Z), `uv_scale` (texture tiles per metre, before OceanSim's aspect correction) and `time_speed` are OceanSim's own parameters. The pattern is not derived from the simulated waves; the texture is not periodic, so seams show at tile edges; it is added only to the processed streams, not the viewport or the raw RGB. `validate_equivalent_processing()` compares against `UW_Camera.render()` without caustics and therefore applies only to configurations without this block.
 
 ## Experiments and output
 
